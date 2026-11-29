@@ -132,6 +132,32 @@ def normalize_entity_id(value: Any) -> str:
     return slug
 
 
+def entity_lookup_candidates(value: Any) -> list[str]:
+    """Exact lookup keys for an entity id, including historical spellings.
+
+    New ids are lower-case slugs, but old registry rows can contain mixed case
+    or punctuation. Exact equality is safe; unlike ``normalize_entity_id`` this
+    helper never rejects a value, so reads can hydrate legacy quotations.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return []
+    candidates = [raw]
+    lowered = raw.lower()
+    if lowered not in candidates:
+        candidates.append(lowered)
+    return candidates
+
+
+def find_entity_document(collection, field: str, value: Any, laundry_id: str):
+    """Find a registry row by exact id, tolerating legacy spellings."""
+    for candidate in entity_lookup_candidates(value):
+        doc = collection.find_one({field: candidate, "associated_laundry_id": laundry_id})
+        if isinstance(doc, dict):
+            return doc
+    return None
+
+
 def validate_entity_association(
     *,
     tag: Any,
@@ -164,8 +190,8 @@ def validate_entity_association(
             f"{'shop' if side == 'HOTEL' else 'hotel'} entity",
         )
 
-    wanted = normalize_entity_id(wanted_raw)
-    if not wanted:
+    wanted_raw = str(wanted_raw or "").strip()
+    if not wanted_raw:
         if side == "HOTEL":
             raise HTTPException(
                 status_code=422,
@@ -177,13 +203,16 @@ def validate_entity_association(
 
     collection = hotels_collection if side == "HOTEL" else shops_collection
     field = "hotel_id" if side == "HOTEL" else "shop_id"
-    doc = collection.find_one({field: wanted, "associated_laundry_id": laundry_id})
+    doc = find_entity_document(collection, field, wanted_raw, laundry_id)
     if not doc:
+        # Keep the strict 400 for genuinely malformed ids. A legacy id that
+        # really exists in the registry is accepted by the exact lookup above.
+        normalize_entity_id(wanted_raw)
         raise HTTPException(status_code=404, detail="No such entity in this laundry")
     if str(doc.get("status") or "").strip().upper() != ACTIVE:
         raise HTTPException(status_code=403, detail="That entity is not active")
 
-    return {field: wanted}
+    return {field: str(doc.get(field) or wanted_raw)}
 
 
 def owned_filter(oid, laundry_id: str) -> dict:

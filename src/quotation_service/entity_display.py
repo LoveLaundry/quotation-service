@@ -7,7 +7,7 @@ historical price lists.
 """
 from typing import Any, Optional
 
-from .tenancy import TAG_ENTITIES, normalize_entity_id
+from .tenancy import TAG_ENTITIES, find_entity_document
 
 QUOTATION_FIELDS = (
     "id",
@@ -33,7 +33,7 @@ def _registry_document(
     laundry_id: str,
 ) -> Optional[dict[str, Any]]:
     side = TAG_ENTITIES.get(str(tag or "shop").strip().lower(), "SHOP")
-    wanted = normalize_entity_id(hotel_id if side == "HOTEL" else shop_id)
+    wanted = str((hotel_id if side == "HOTEL" else shop_id) or "").strip()
     if not wanted:
         return None
 
@@ -41,10 +41,10 @@ def _registry_document(
 
     collection = hotels_collection if side == "HOTEL" else shops_collection
     field = "hotel_id" if side == "HOTEL" else "shop_id"
-    doc = collection.find_one(
-        {field: wanted, "associated_laundry_id": laundry_id},
-    )
-    return doc if isinstance(doc, dict) else None
+    # Read hydration must tolerate historical ids that do not satisfy the
+    # current slug rule; a bad *stored* id must not turn every quotation read
+    # into a 400 response.
+    return find_entity_document(collection, field, wanted, laundry_id)
 
 
 def registry_display(

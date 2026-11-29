@@ -188,3 +188,68 @@ def test_cross_laundry_hotel_is_rejected(api):
     assert response.status_code == 404
     assert raw.find_one({"_id": ObjectId(qid)}) == before
     assert links.count_documents({}) == 0
+
+
+def test_link_succeeds_when_the_stored_quotation_has_a_legacy_hotel_id(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client)
+    qid = created["id"]
+    raw.update_one(
+        {"_id": ObjectId(qid)},
+        {"$set": {"tag": "hotel", "hotel_id": "Old Grand Hotel!"}},
+    )
+    before = raw.find_one({"_id": ObjectId(qid)})
+
+    linked = client.patch(
+        f"/quotations/{qid}/link-hotel",
+        json={"hotel_id": "grand-hotel", "laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_token()}"},
+    )
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["hotel_id"] == "grand-hotel"
+    assert raw.find_one({"_id": ObjectId(qid)}) == before
+    assert links.count_documents({"quotation_id": qid, "status": hotel_links.ACTIVE}) == 1
+
+
+def test_link_accepts_a_legacy_registry_id_that_is_not_a_slug(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client)
+    qid = created["id"]
+
+    import quotation_service.database.main_db as main_db
+
+    main_db.hotels_collection.insert_one(
+        {
+            "hotel_id": "Legacy Grand!",
+            "hotel_code": "LG-01",
+            "name": "Legacy Grand",
+            "associated_laundry_id": LAUNDRY,
+            "status": "ACTIVE",
+        }
+    )
+
+    linked = client.patch(
+        f"/quotations/{qid}/link-hotel",
+        json={"hotel_id": "Legacy Grand!", "laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_token()}"},
+    )
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["hotel_id"] == "Legacy Grand!"
+    assert linked.json()["hotel_code"] == "LG-01"
+    assert links.find_one({"quotation_id": qid})["hotel_id"] == "Legacy Grand!"
+
+
+def test_link_still_rejects_an_unknown_malformed_hotel_id(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client)
+    qid = created["id"]
+    before = raw.find_one({"_id": ObjectId(qid)})
+
+    response = client.patch(
+        f"/quotations/{qid}/link-hotel",
+        json={"hotel_id": "Not A Slug!", "laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_token()}"},
+    )
+    assert response.status_code == 400
+    assert raw.find_one({"_id": ObjectId(qid)}) == before
+    assert links.count_documents({}) == 0

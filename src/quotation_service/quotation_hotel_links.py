@@ -27,6 +27,14 @@ def _text(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _hotel_candidates(value: Any) -> list[str]:
+    """Canonical id plus its lower-case spelling for historical links."""
+    raw = str(value or "").strip()
+    if not raw:
+        return []
+    return [raw] if raw.lower() == raw else [raw, raw.lower()]
+
+
 def _actor(current_user: Optional[dict]) -> Optional[str]:
     user = current_user or {}
     for key in ("auth_id", "user_name", "username", "sub", "user_id"):
@@ -73,11 +81,14 @@ def quotation_ids_by_hotel(hotel_id: str, laundry_id: str) -> list[str]:
     """Quotation ids whose active link points at this hotel."""
     if not _text(hotel_id) or not _text(laundry_id):
         return []
+    candidates = _hotel_candidates(hotel_id)
+    if not candidates:
+        return []
     return [
         str(doc.get("quotation_id"))
         for doc in _links.find(
             {
-                "hotel_id": _text(hotel_id),
+                "hotel_id": {"$in": candidates},
                 "laundry_id": _text(laundry_id),
                 "status": ACTIVE,
             }
@@ -99,7 +110,7 @@ def set_active_link(
     """
     qid = _text(quotation_id)
     lid = _text(laundry_id)
-    hid = _text(hotel_id)
+    hid = str(hotel_id or "").strip()
     if not qid or not lid or not hid:
         raise ValueError("quotation_id, laundry_id and hotel_id are required")
 
@@ -112,12 +123,16 @@ def set_active_link(
         {"$set": {"status": INACTIVE, "updated_at": now, "updated_by": actor}},
     )
 
-    existing = _links.find_one({**base, "hotel_id": hid})
+    candidates = _hotel_candidates(hid)
+    existing = _links.find_one(
+        {**base, "hotel_id": {"$in": candidates}}
+    )
     if existing:
         _links.update_one(
             {"_id": existing["_id"]},
             {
                 "$set": {
+                    "hotel_id": hid,
                     "status": ACTIVE,
                     "updated_at": now,
                     "updated_by": actor,
