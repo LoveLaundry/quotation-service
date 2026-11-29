@@ -7,9 +7,10 @@ from business logic.
 """
 from pymongo.collection import Collection
 
-from .connection_manager import ROLE_MAIN, get_database
+from .connection_manager import ROLE_MAIN, get_database, get_entity_database
 
 _db = get_database(ROLE_MAIN)
+_entity_db = get_entity_database()
 
 # Raw (unscoped) handle on the quotations collection. Business code must use
 # the tenant-scoped `quotations_collection` below; system-level code (the
@@ -26,12 +27,12 @@ sync_logs_collection: Collection = _db.get_collection("sync_logs")
 chat_collection: Collection = _db.get_collection("chat_conversations")
 chat_messages_collection: Collection = _db.get_collection("chat_messages")
 
-# Hotel / shop entity registries, owned by user-service in the same MAIN
-# database. Read-only here: a quotation may only name an entity that exists in
-# its own laundry, which is checked before the record is written. This service
-# never creates or mutates an entity.
-hotels_collection: Collection = _db.get_collection("hotels")
-shops_collection: Collection = _db.get_collection("shops")
+# Hotel / shop entity registries are owned by user-service and live in its
+# MAIN database (users_db), not beside quotations. Read-only here: a quotation
+# may only name an entity that exists in its own laundry, which is checked
+# before the record is written. This service never creates or mutates an entity.
+hotels_collection: Collection = _entity_db.get_collection("hotels")
+shops_collection: Collection = _entity_db.get_collection("shops")
 
 # Side-car contract links. Quotations themselves are historical price
 # agreements and are never rewritten by a platform-admin link action.

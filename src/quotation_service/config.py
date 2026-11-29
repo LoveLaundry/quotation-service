@@ -63,6 +63,11 @@ MONGODB_SECONDARY_DB = os.getenv("MONGODB_SECONDARY_DB")
 MONGODB_LOCAL_URI = os.getenv("MONGODB_LOCAL_URI")
 MONGODB_LOCAL_DB = os.getenv("MONGODB_LOCAL_DB")
 
+# The hotel/shop registries are owned by user-service, so they live in its
+# database — not beside quotations. Keeping this configurable avoids coupling
+# the tenant registry to the quotation store when either is renamed.
+MONGODB_ENTITY_DB = (os.getenv("MONGODB_ENTITY_DB") or "users_db").strip()
+
 # ─── Sync worker tuning ────────────────────────────────────────────────
 SYNC_RETRY_MAX_ATTEMPTS = int(os.getenv("SYNC_RETRY_MAX_ATTEMPTS", "5"))
 SYNC_RETRY_BASE_DELAY_SECONDS = int(os.getenv("SYNC_RETRY_BASE_DELAY_SECONDS", "3"))

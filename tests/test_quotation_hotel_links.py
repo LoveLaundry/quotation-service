@@ -14,6 +14,8 @@ from quotation_service.tenant_scope import TenantScopedCollection
 
 LAUNDRY = "laundry-a"
 OTHER = "laundry-b"
+# The production spa hotel in the reported failure belongs to this tenant.
+PRODUCTION_LAUNDRY = "lovelaundry"
 
 
 def _token(laundry_id=LAUNDRY):
@@ -85,11 +87,21 @@ def api(monkeypatch):
             "status": "ACTIVE",
         }
     )
+    # Mirror the reported production registry row from user-service.
+    hotels.insert_one(
+        {
+            "hotel_id": "thisara-spa",
+            "hotel_code": "TS-SPA",
+            "name": "Thisara Spa",
+            "associated_laundry_id": PRODUCTION_LAUNDRY,
+            "status": "ACTIVE",
+        }
+    )
 
     return TestClient(app), raw, links
 
 
-def _create_shop_quotation(client):
+def _create_shop_quotation(client, laundry_id=LAUNDRY):
     response = client.post(
         "/quotations",
         json={
@@ -98,7 +110,7 @@ def _create_shop_quotation(client):
             "line_items": [{"item_name": "Shirt", "unit_price": 250}],
             "tag": "shop",
         },
-        headers={"Authorization": f"Bearer {_token()}"},
+        headers={"Authorization": f"Bearer {_token(laundry_id)}"},
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -284,6 +296,32 @@ def test_platform_admin_can_link_without_entering_a_laundry(api):
     assert linked.json()["hotel_id"] == "grand-hotel"
     assert raw.find_one({"_id": ObjectId(qid)}) == before
     assert links.find_one({"quotation_id": qid})["created_by"] == "platform-user"
+
+
+def test_reported_thisara_spa_payload_links_successfully(api):
+    """Regression for the exact platform payload that returned 404."""
+    client, raw, links = api
+    created = _create_shop_quotation(client, PRODUCTION_LAUNDRY)
+    qid = created["id"]
+
+    linked = client.patch(
+        f"/quotations/{qid}/link-hotel",
+        json={"hotel_id": "thisara-spa", "laundry_id": PRODUCTION_LAUNDRY},
+        headers={"Authorization": f"Bearer {_platform_token()}"},
+    )
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["hotel_id"] == "thisara-spa"
+    assert linked.json()["hotel_code"] == "TS-SPA"
+    assert links.find_one({"quotation_id": qid})["hotel_id"] == "thisara-spa"
+
+
+def test_entity_registry_uses_the_user_service_database():
+    """Entity validation must not look in the quotation store."""
+    from quotation_service import config
+    from quotation_service.database import connection_manager
+
+    assert config.MONGODB_ENTITY_DB == "users_db"
+    assert connection_manager.get_entity_database().name == "users_db"
 
 
 def test_platform_link_requires_an_explicit_laundry(api):

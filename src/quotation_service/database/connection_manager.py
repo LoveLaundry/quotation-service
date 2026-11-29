@@ -17,6 +17,7 @@ from __future__ import annotations
 from pymongo import MongoClient
 
 from ..config import (
+    MONGODB_ENTITY_DB,
     resolve_local_db,
     resolve_local_uri,
     resolve_main_db,
@@ -65,6 +66,17 @@ def get_database(role: str):
         uri, db_name = _resolve(role)
         _databases[role] = get_client(role)[db_name]
     return _databases[role]
+
+
+def get_entity_database():
+    """Read-only registry database shared with user-service.
+
+    Hotels and shops are owned by user-service, whose MAIN database is named
+    ``users_db``. Reusing the MAIN client keeps credentials and connection
+    pooling identical while making it explicit that this is a cross-service
+    registry read, not a quotation-store collection.
+    """
+    return get_client(ROLE_MAIN)[MONGODB_ENTITY_DB]
 
 
 def ping(role: str) -> bool:
