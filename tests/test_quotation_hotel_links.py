@@ -2,9 +2,11 @@
 import mongomock
 import pytest
 from bson import ObjectId
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from quotation_service import mongodb_repository, repository_factory
+from quotation_service import tenant_scope
 from quotation_service import quotation_hotel_links as hotel_links
 from quotation_service.auth_helper import create_access_token
 from quotation_service.main import app
@@ -22,6 +24,18 @@ def _token(laundry_id=LAUNDRY):
             "platform_admin": True,
             "laundry_id": laundry_id,
             "laundries": [{"id": laundry_id, "status": "ACTIVE"}],
+        }
+    )
+
+
+def _platform_token():
+    """A platform admin who has NOT entered/logged into a tenant."""
+    return create_access_token(
+        {
+            "sub": "platform-user",
+            "role": "PLATFORM_ADMIN",
+            "platform_admin": True,
+            "laundries": [],
         }
     )
 
@@ -253,3 +267,47 @@ def test_link_still_rejects_an_unknown_malformed_hotel_id(api):
     assert response.status_code == 400
     assert raw.find_one({"_id": ObjectId(qid)}) == before
     assert links.count_documents({}) == 0
+
+
+def test_platform_admin_can_link_without_entering_a_laundry(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client)
+    qid = created["id"]
+    before = raw.find_one({"_id": ObjectId(qid)})
+
+    linked = client.patch(
+        f"/quotations/{qid}/link-hotel",
+        json={"hotel_id": "grand-hotel", "laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_platform_token()}"},
+    )
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["hotel_id"] == "grand-hotel"
+    assert raw.find_one({"_id": ObjectId(qid)}) == before
+    assert links.find_one({"quotation_id": qid})["created_by"] == "platform-user"
+
+
+def test_platform_link_requires_an_explicit_laundry(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client)
+    qid = created["id"]
+
+    response = client.patch(
+        f"/quotations/{qid}/link-hotel",
+        json={"hotel_id": "grand-hotel"},
+        headers={"Authorization": f"Bearer {_platform_token()}"},
+    )
+    assert response.status_code == 400
+    assert "laundry_id" in response.json()["detail"]
+    assert links.count_documents({}) == 0
+
+
+def test_platform_tenant_override_is_request_scoped():
+    token = tenant_scope.use_platform_tenant(LAUNDRY)
+    try:
+        assert tenant_scope.current_laundry_id() == LAUNDRY
+    finally:
+        tenant_scope.reset_platform_tenant(token)
+
+    with pytest.raises(HTTPException) as exc:
+        tenant_scope.current_laundry_id()
+    assert exc.value.status_code == 401

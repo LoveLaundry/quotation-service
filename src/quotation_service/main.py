@@ -22,7 +22,12 @@ from .schemas import (
 )
 from .auth_helper import get_current_user, require_role
 from .security import apply_security
-from .tenant_scope import TenantClaimsMiddleware, insecure_flags
+from .tenant_scope import (
+    TenantClaimsMiddleware,
+    insecure_flags,
+    reset_platform_tenant,
+    use_platform_tenant,
+)
 from .tenancy import (
     LOVE_LAUNDRY_ID,
     assert_same_laundry,
@@ -671,46 +676,63 @@ def link_quotation_to_hotel(
     """
     qid = _norm_qid(quotation_id)
     is_plat = is_platform_context(current_user)
+    is_plat_admin = bool(current_user.get("platform_admin")) or (
+        str(current_user.get("role") or "").upper() == "PLATFORM_ADMIN"
+    )
     lid = (
         (payload.laundry_id or current_user.get("laundry_id") or "").strip().lower() or None
         if is_plat
         else resolve_laundry_id(current_user)
     )
-
-    # Even a platform caller must name the tenant that owns the quotation. That
-    # keeps a support session from silently linking a foreign contract.
-    current = repo.get_by_id(qid, laundry_id=lid)
-    if not current:
-        raise HTTPException(status_code=404, detail="Quotation not found")
-
-    quote_lid = current.get("laundry_id") or lid or LOVE_LAUNDRY_ID
-    hotel_id_raw = (payload.hotel_id or "").strip()
-
-    if hotel_id_raw:
-        # Validate against the registry in the quotation's own laundry. The
-        # registry wins for the code, but the stored client name is preserved.
-        entity = validate_entity_association(
-            tag="hotel",
-            hotel_id=hotel_id_raw,
-            shop_id=None,
-            laundry_id=quote_lid,
+    # A platform administrator has no tenant login by design. The target tenant
+    # is therefore an explicit, audited part of the request — never an implicit
+    # unscoped lookup.
+    if is_plat_admin and not lid:
+        raise HTTPException(
+            status_code=400,
+            detail="laundry_id is required for a platform-admin link",
         )
-        hotel_links.set_active_link(qid, quote_lid, entity["hotel_id"], current_user)
-    else:
-        hotel_links.clear_active_links(qid, quote_lid, current_user)
 
-    result = hydrate_quotation(current, quote_lid)
-    active_hid = hotel_links.active_hotel_id(qid, quote_lid)
-    result["hotel_id"] = active_hid
-    if active_hid:
-        _, code = registry_display(
-            tag="hotel", hotel_id=active_hid, shop_id=None, laundry_id=quote_lid
-        )
-        if code:
-            result["hotel_code"] = code
-    else:
-        result.pop("hotel_code", None)
-    return result
+    # Only the platform-admin path gets a scoped override. It is reset in the
+    # finally block below, so the global collection guard stays fail-closed for
+    # every other route and for the rest of this request.
+    scope_token = use_platform_tenant(lid) if is_plat_admin else None
+    try:
+        current = repo.get_by_id(qid, laundry_id=lid)
+        if not current:
+            raise HTTPException(status_code=404, detail="Quotation not found")
+
+        quote_lid = current.get("laundry_id") or lid or LOVE_LAUNDRY_ID
+        hotel_id_raw = (payload.hotel_id or "").strip()
+
+        if hotel_id_raw:
+            # Validate against the registry in the quotation's own laundry. The
+            # registry wins for the code, but the stored client name is preserved.
+            entity = validate_entity_association(
+                tag="hotel",
+                hotel_id=hotel_id_raw,
+                shop_id=None,
+                laundry_id=quote_lid,
+            )
+            hotel_links.set_active_link(qid, quote_lid, entity["hotel_id"], current_user)
+        else:
+            hotel_links.clear_active_links(qid, quote_lid, current_user)
+
+        result = hydrate_quotation(current, quote_lid)
+        active_hid = hotel_links.active_hotel_id(qid, quote_lid)
+        result["hotel_id"] = active_hid
+        if active_hid:
+            _, code = registry_display(
+                tag="hotel", hotel_id=active_hid, shop_id=None, laundry_id=quote_lid
+            )
+            if code:
+                result["hotel_code"] = code
+        else:
+            result.pop("hotel_code", None)
+        return result
+    finally:
+        if scope_token is not None:
+            reset_platform_tenant(scope_token)
 
 
 # ─── Garment tags (QR) ──────────────────────────────────────────────────────────

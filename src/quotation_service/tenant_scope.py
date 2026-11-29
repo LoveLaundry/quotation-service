@@ -33,26 +33,48 @@ from .tenancy import laundry_match, resolve_laundry_id, scoped_query
 
 _claims: ContextVar[Optional[dict]] = ContextVar("claims", default=None)
 _tenant: ContextVar[str] = ContextVar("tenant", default="")
+# Set only by audited platform-admin operations that name a target tenant.
+# A platform administrator has no laundry login by design, so the ordinary
+# claim-based resolver cannot scope their cross-tenant work.
+_platform_tenant: ContextVar[str] = ContextVar("platform_tenant", default="")
 
 
 def set_request_claims(claims: Optional[dict]):
     """Bind the verified token claims to the current request."""
     _tenant.set("")
+    _platform_tenant.set("")
     return _claims.set(claims)
 
 
 def reset_request_claims(token) -> None:
     _claims.reset(token)
     _tenant.set("")
+    _platform_tenant.set("")
+
+
+def use_platform_tenant(laundry_id: str):
+    """Temporarily scope this request to an explicitly named tenant.
+
+    Callers must have already verified a platform-admin identity and validated
+    the tenant name. The token is reset in a ``finally`` block so one request
+    can never leak the override into another.
+    """
+    return _platform_tenant.set(str(laundry_id or "").strip().lower())
+
+
+def reset_platform_tenant(token) -> None:
+    _platform_tenant.reset(token)
 
 
 def current_laundry_id() -> str:
     """Resolve (and memoise) the tenant for this request, or raise.
 
     Raises 400 when the session has not selected a laundry and 403 when the
-    membership is not active — both fail closed before any query runs.
+    membership is not active — both fail closed before any query runs. A
+    platform-admin override takes precedence only inside the audited call that
+    set it.
     """
-    tenant = _tenant.get()
+    tenant = _platform_tenant.get() or _tenant.get()
     if tenant:
         return tenant
     tenant = resolve_laundry_id(_claims.get())
