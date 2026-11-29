@@ -157,14 +157,28 @@ class MongoDBQuotationRepository(QuotationRepository):
                 logger.error("Failed to decrypt quotation %s", doc.get("_id"), exc_info=True)
         return attach_verifications_bulk("quotation", results)
 
-    def get_by_tag(self, tag: str) -> List[Dict[str, Any]]:
+    def get_by_tag(self, tag: str, laundry_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Get quotations filtered by tag"""
-        documents = self.collection.find({"tag": tag}).sort("created_at", -1)
+        documents = self.collection.find(self._scope({"tag": tag}, laundry_id)).sort("created_at", -1)
         results = []
         for doc in documents:
             try:
                 serialized = self._serialize_document(doc)
-                results.append(serialized)
+                if serialized:
+                    results.append(serialized)
+            except ValueError:
+                logger.error("Failed to decrypt quotation %s", doc.get("_id"), exc_info=True)
+        return attach_verifications_bulk("quotation", results)
+
+    def get_by_hotel(self, hotel_id: str, laundry_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Get quotations linked to a hotel"""
+        documents = self.collection.find(self._scope({"hotel_id": hotel_id}, laundry_id)).sort("created_at", -1)
+        results = []
+        for doc in documents:
+            try:
+                serialized = self._serialize_document(doc)
+                if serialized:
+                    results.append(serialized)
             except ValueError:
                 logger.error("Failed to decrypt quotation %s", doc.get("_id"), exc_info=True)
         return attach_verifications_bulk("quotation", results)

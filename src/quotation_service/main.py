@@ -11,6 +11,7 @@ from .repository_factory import get_repository, close_connections
 from .schemas import (
     QuotationCreate,
     QuotationUpdate,
+    LinkHotelPayload,
     QuotationResponse,
     QuotationAdvanceStatus,
     TagCreate,
@@ -22,8 +23,15 @@ from .schemas import (
 from .auth_helper import get_current_user, require_role
 from .security import apply_security
 from .tenant_scope import TenantClaimsMiddleware, insecure_flags
-from .tenancy import assert_same_laundry, resolve_laundry_id, validate_entity_association
+from .tenancy import (
+    LOVE_LAUNDRY_ID,
+    assert_same_laundry,
+    is_platform_context,
+    resolve_laundry_id,
+    validate_entity_association,
+)
 from .entity_display import hydrate_quotation, hydrate_quotations, registry_display
+from . import quotation_hotel_links as hotel_links
 from .database.main_db import ensure_indexes
 from .database.connection_manager import close_all
 from .routers.admin_database import router as admin_database_router
@@ -267,6 +275,27 @@ def health():
     }
 
 
+def _with_link_state(quotations, laundry_id: str | None) -> list[dict]:
+    """Hydrate quotations and overlay the authoritative side-car link state."""
+    hydrated = hydrate_quotations(quotations, laundry_id or LOVE_LAUNDRY_ID)
+    states = hotel_links.link_states_by_laundry(laundry_id or "")
+    for quotation in hydrated:
+        qid = str(quotation.get("id") or "")
+        if qid not in states:
+            continue
+        hid = states[qid]
+        quotation["hotel_id"] = hid
+        if hid:
+            _, code = registry_display(
+                tag="hotel", hotel_id=hid, shop_id=None, laundry_id=laundry_id or LOVE_LAUNDRY_ID
+            )
+            if code:
+                quotation["hotel_code"] = code
+        else:
+            quotation.pop("hotel_code", None)
+    return hydrated
+
+
 @app.get(
     "/quotations",
     response_model=list[QuotationResponse],
@@ -274,16 +303,35 @@ def health():
 )
 def get_all_quotations(
     tag: str | None = None,
+    hotel_id: str | None = None,
+    laundry_id: str | None = None,
     repo: QuotationRepository = Depends(get_repository),
     current_user: dict = Depends(get_current_user),
 ):
-    """Get all quotations with optional tag filtering"""
-    lid = resolve_laundry_id(current_user)
-    if tag:
+    """Get quotations, optionally scoped by tag, hotel link, or laundry."""
+    if is_platform_context(current_user):
+        lid = (laundry_id or current_user.get("laundry_id") or "").strip().lower() or None
+    else:
+        lid = resolve_laundry_id(current_user)
+
+    if hotel_id:
+        # Legacy hotel quotations plus quotations linked through the side-car
+        # table. A platform admin may link any historical quotation, regardless
+        # of its original tag.
+        quotations = list(repo.get_by_hotel(hotel_id, laundry_id=lid))
+        seen = {str(q.get("id")) for q in quotations}
+        for qid in hotel_links.quotation_ids_by_hotel(hotel_id, lid or ""):
+            if qid in seen:
+                continue
+            linked = repo.get_by_id(qid, laundry_id=lid)
+            if linked:
+                quotations.append(linked)
+                seen.add(qid)
+    elif tag:
         quotations = repo.get_by_tag(tag, laundry_id=lid)
     else:
         quotations = repo.get_all(laundry_id=lid)
-    return hydrate_quotations(quotations, lid)
+    return _with_link_state(quotations, lid)
 
 
 @app.get(
@@ -429,6 +477,12 @@ def update_quotation(
                 status_code=422,
                 detail="A hotel quotation must be coupled to a hotel from the hotels list",
             )
+
+        if tag_changed and new_tag == "hotel":
+            # The stored shop id cannot survive a move to the hotel side. A
+            # hotel id supplied in this request is kept; anything inherited
+            # from the old shop record must be cleared before validation.
+            final_shop = None
 
         if tag_changed and new_tag == "shop" and not (
             "shop_id" in update_data and update_data.get("shop_id")
@@ -594,6 +648,69 @@ def delete_quotation(
         raise HTTPException(status_code=404, detail="Quotation not found")
 
     return {"message": "Quotation deleted successfully"}
+
+
+@app.patch(
+    "/quotations/{quotation_id}/link-hotel",
+    response_model=QuotationResponse,
+    dependencies=[Depends(require_role(["ADMIN", "MANAGER"]))],
+)
+def link_quotation_to_hotel(
+    quotation_id: Union[int, str],
+    payload: LinkHotelPayload,
+    repo: QuotationRepository = Depends(get_repository),
+    current_user: dict = Depends(get_current_user),
+):
+    """Attach or detach a hotel contract link without rewriting the quotation.
+
+    The stored quotation is the historical price agreement: its client name,
+    tag, shop association, line items and status history must survive the link
+    unchanged. The association lives in a side-car collection; only the *read
+    model* exposes the active ``hotel_id`` to the platform tree and operations
+    screens.
+    """
+    qid = _norm_qid(quotation_id)
+    is_plat = is_platform_context(current_user)
+    lid = (
+        (payload.laundry_id or current_user.get("laundry_id") or "").strip().lower() or None
+        if is_plat
+        else resolve_laundry_id(current_user)
+    )
+
+    # Even a platform caller must name the tenant that owns the quotation. That
+    # keeps a support session from silently linking a foreign contract.
+    current = repo.get_by_id(qid, laundry_id=lid)
+    if not current:
+        raise HTTPException(status_code=404, detail="Quotation not found")
+
+    quote_lid = current.get("laundry_id") or lid or LOVE_LAUNDRY_ID
+    hotel_id_raw = (payload.hotel_id or "").strip()
+
+    if hotel_id_raw:
+        # Validate against the registry in the quotation's own laundry. The
+        # registry wins for the code, but the stored client name is preserved.
+        entity = validate_entity_association(
+            tag="hotel",
+            hotel_id=hotel_id_raw,
+            shop_id=None,
+            laundry_id=quote_lid,
+        )
+        hotel_links.set_active_link(qid, quote_lid, entity["hotel_id"], current_user)
+    else:
+        hotel_links.clear_active_links(qid, quote_lid, current_user)
+
+    result = hydrate_quotation(current, quote_lid)
+    active_hid = hotel_links.active_hotel_id(qid, quote_lid)
+    result["hotel_id"] = active_hid
+    if active_hid:
+        _, code = registry_display(
+            tag="hotel", hotel_id=active_hid, shop_id=None, laundry_id=quote_lid
+        )
+        if code:
+            result["hotel_code"] = code
+    else:
+        result.pop("hotel_code", None)
+    return result
 
 
 # ─── Garment tags (QR) ──────────────────────────────────────────────────────────

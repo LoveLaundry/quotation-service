@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from quotation_service import mongodb_repository, repository_factory
 from quotation_service.auth_helper import create_access_token
+from quotation_service.crypto_helper import decrypt_dict, get_search_token
 from quotation_service.main import app
 from quotation_service.tenancy import validate_entity_association
 from quotation_service.tenant_scope import TenantScopedCollection
@@ -160,7 +161,9 @@ def test_create_stores_the_entity_reference(quots, registries):
 
     stored = raw.find_one({"laundry_id": LAUNDRY})
     assert stored["hotel_id"] == "cinnamon-grand"
-    assert stored["client_name"] == "Cinnamon Grand"
+    # Names are encrypted at rest; the search token is the only plaintext handle.
+    assert stored["client_name_search"] == get_search_token("Cinnamon Grand")
+    assert decrypt_dict(stored, mongodb_repository.SENSITIVE_FIELDS)["client_name"] == "Cinnamon Grand"
     assert "shop_id" not in stored
 
 
@@ -267,7 +270,10 @@ def test_flipping_to_hotel_requires_a_registry_hotel(quots, registries):
         headers={"Authorization": f"Bearer {_token()}"},
     )
     assert rejected.status_code == 422
-    assert raw.find_one({"client_name": "City Express"})["shop_id"] == "city-express"
+    stored = raw.find_one({"client_name_search": get_search_token("City Express")})
+    assert stored is not None
+    assert decrypt_dict(stored, mongodb_repository.SENSITIVE_FIELDS)["client_name"] == "City Express"
+    assert stored["shop_id"] == "city-express"
 
     accepted = client.put(
         f"/quotations/{qid}",

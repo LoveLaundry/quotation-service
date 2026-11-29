@@ -33,6 +33,12 @@ chat_messages_collection: Collection = _db.get_collection("chat_messages")
 hotels_collection: Collection = _db.get_collection("hotels")
 shops_collection: Collection = _db.get_collection("shops")
 
+# Side-car contract links. Quotations themselves are historical price
+# agreements and are never rewritten by a platform-admin link action.
+raw_quotation_hotel_links_collection: Collection = _db.get_collection(
+    "quotation_hotel_links"
+)
+
 
 def ensure_indexes():
     """Create all required indexes on the MAIN database."""
@@ -40,6 +46,17 @@ def ensure_indexes():
     raw_quotations_collection.create_index("client_name_search")
     raw_quotations_collection.create_index("created_at")
     raw_quotations_collection.create_index("tag")
+    raw_quotations_collection.create_index("hotel_id")
+    raw_quotations_collection.create_index("shop_id")
+
+    # One active hotel per quotation; links are read by hotel for gate passes
+    # and bills, and by laundry for the platform hierarchy tree.
+    raw_quotation_hotel_links_collection.create_index(
+        [("quotation_id", 1), ("laundry_id", 1), ("hotel_id", 1)], unique=True
+    )
+    raw_quotation_hotel_links_collection.create_index(
+        [("hotel_id", 1), ("laundry_id", 1), ("status", 1)]
+    )
 
     # Sync infrastructure indexes
     sync_status_collection.create_index([("entity", 1), ("record_id", 1)], unique=True)

@@ -27,6 +27,11 @@ class QuotationRepository(ABC):
         pass
 
     @abstractmethod
+    def get_by_hotel(self, hotel_id: str, laundry_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Get quotations linked to a hotel, scoped to a laundry when provided"""
+        pass
+
+    @abstractmethod
     def create(self, quotation_data: Dict[str, Any], laundry_id: Optional[str] = None) -> Dict[str, Any]:
         """Create a new quotation, stamping laundry_id when provided"""
         pass

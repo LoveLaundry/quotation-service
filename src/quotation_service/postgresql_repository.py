@@ -66,6 +66,14 @@ class PostgreSQLQuotationRepository(QuotationRepository):
         quotations = query.order_by(Quotation.created_at.desc()).all()
         return [self._model_to_dict(q) for q in quotations]
 
+    def get_by_hotel(self, hotel_id: str, laundry_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Get quotations linked to a hotel, scoped to a laundry when provided"""
+        query = self.db.query(Quotation).filter(Quotation.hotel_id == hotel_id)
+        if laundry_id is not None:
+            query = query.filter(self._tenant_clause(Quotation.laundry_id, laundry_id))
+        quotations = query.order_by(Quotation.created_at.desc()).all()
+        return [self._model_to_dict(q) for q in quotations]
+
     def get_public_by_id(self, quotation_id: int) -> Optional[Dict[str, Any]]:
         """Capability read for unauthenticated guest tracking (no tenant)."""
         return self.get_by_id(quotation_id)
