@@ -166,7 +166,7 @@ app.include_router(chat_router)
 def startup_event():
     """Initialize database schema on startup"""
     try:
-        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+        if DB_TYPE != DatabaseType.MONGODB:
             from .database import Base, engine
 
             if engine:
