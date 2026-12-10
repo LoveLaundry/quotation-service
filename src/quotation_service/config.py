@@ -97,7 +97,7 @@ def resolve_secondary_uri() -> str:
 
 
 def resolve_secondary_db() -> str:
-    return MONGODB_SECONDARY_DB or DB_SECONDARY_URL or f"{resolve_main_db()}_secondary"
+    return MONGODB_SECONDARY_DB or f"{resolve_main_db()}_secondary"
 
 
 def resolve_local_uri() -> str:
@@ -105,4 +105,4 @@ def resolve_local_uri() -> str:
 
 
 def resolve_local_db() -> str:
-    return MONGODB_LOCAL_DB or DB_LOCAL_URL or f"{resolve_main_db()}_local"
+    return MONGODB_LOCAL_DB or f"{resolve_main_db()}_local"
