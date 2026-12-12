@@ -190,15 +190,15 @@ def shutdown_event():
     try:
         synchronization_service.stop_worker()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
     try:
         close_connections()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
     try:
         close_all()
     except Exception:
-        pass
+        logger.warning("non-fatal error suppressed", exc_info=True)
 
 
 @app.get("/")
