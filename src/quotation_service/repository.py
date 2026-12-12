@@ -36,6 +36,16 @@ class QuotationRepository(ABC):
         """Update an existing quotation, scoped to a laundry when provided"""
 
     @abstractmethod
+    def reassign_laundry(self, quotation_id: Any, new_laundry_id: str) -> Optional[Dict[str, Any]]:
+        """Move a quotation to another laundry tenant (platform-admin only).
+
+        Implementations must bypass the request tenant scope — this is the
+        audited cross-tenant path and ``laundry_id`` is otherwise a protected
+        field. Returns the updated document or None when not found.
+        """
+        pass
+
+    @abstractmethod
     def delete(self, quotation_id: Any, laundry_id: Optional[str] = None) -> bool:
         """Delete a quotation, scoped to a laundry when provided"""
 

@@ -122,6 +122,20 @@ class PostgreSQLQuotationRepository(QuotationRepository):
 
         return self._model_to_dict(quotation)
 
+    def reassign_laundry(self, quotation_id: Any, new_laundry_id: str) -> Optional[Dict[str, Any]]:
+        """Move a quotation to another laundry tenant (platform-admin path).
+
+        Deliberately unscoped — callers must have verified a platform-admin
+        identity; ``laundry_id`` is otherwise a protected field.
+        """
+        quotation = self.db.query(Quotation).filter(Quotation.id == quotation_id).first()
+        if not quotation:
+            return None
+        quotation.laundry_id = new_laundry_id
+        self.db.commit()
+        self.db.refresh(quotation)
+        return self._model_to_dict(quotation)
+
     def delete(self, quotation_id: int, laundry_id: Optional[str] = None) -> bool:
         """Delete a quotation, scoped to a laundry when provided"""
         query = self.db.query(Quotation).filter(Quotation.id == quotation_id)

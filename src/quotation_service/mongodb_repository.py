@@ -273,6 +273,36 @@ class MongoDBQuotationRepository(QuotationRepository):
             logger.exception("Failed to update quotation %s", quotation_id)
             return None
 
+    def reassign_laundry(self, quotation_id: Any, new_laundry_id: str) -> Optional[Dict[str, Any]]:
+        """Move a quotation to another laundry tenant (platform-admin path).
+
+        ``laundry_id`` is a protected field and the collection proxy scopes
+        every request, so this uses the unscoped ``_raw`` handle — callers
+        must have already verified a platform-admin identity.
+        """
+        try:
+            oid = ObjectId(str(quotation_id))
+        except Exception:
+            return None
+        result = self._raw.find_one_and_update(
+            {"_id": oid},
+            {"$set": {"laundry_id": new_laundry_id, "updated_at": datetime.now(UTC)}},
+            return_document=True,
+        )
+        if not result:
+            return None
+        try:
+            new_version = bump_version("quotation", oid)
+            enqueue_sync("quotation", oid, new_version)
+        except Exception:
+            logger.exception("Failed to enqueue sync for reassigned quotation %s", quotation_id)
+        try:
+            serialized = self._serialize_document(result)
+        except Exception:
+            logger.error("Failed to decrypt quotation %s", quotation_id, exc_info=True)
+            return None
+        return attach_verification_to("quotation", oid, serialized)
+
     def delete(self, quotation_id: str, laundry_id: Optional[str] = None) -> bool:
         """Delete a quotation, scoped to a laundry when provided"""
         try:

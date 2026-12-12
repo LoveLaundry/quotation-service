@@ -12,6 +12,7 @@ from .schemas import (
     QuotationCreate,
     QuotationUpdate,
     LinkHotelPayload,
+    LinkLaundryPayload,
     QuotationResponse,
     QuotationAdvanceStatus,
     TagCreate,
@@ -32,6 +33,7 @@ from .tenancy import (
     LOVE_LAUNDRY_ID,
     assert_same_laundry,
     is_platform_context,
+    normalize_entity_id,
     resolve_laundry_id,
     validate_entity_association,
 )
@@ -701,6 +703,56 @@ def link_quotation_to_hotel(
     finally:
         if scope_token is not None:
             reset_platform_tenant(scope_token)
+
+
+@app.patch(
+    "/quotations/{quotation_id}/link-laundry",
+    response_model=QuotationResponse,
+    dependencies=[Depends(require_role(["ADMIN", "MANAGER"]))],
+)
+def link_quotation_to_laundry(
+    quotation_id: Union[int, str],
+    payload: LinkLaundryPayload,
+    repo: QuotationRepository = Depends(get_repository),
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign a quotation directly to a laundry tenant (platform-admin path).
+
+    A platform administrator has no tenant login by design, so the target
+    laundry is an explicit, validated part of the request. Ordinary tenant
+    users cannot move quotations across laundries — their session laundry is
+    the only lawful owner.
+    """
+    qid = _norm_qid(quotation_id)
+    new_lid = normalize_entity_id(payload.laundry_id)
+    if not new_lid:
+        raise HTTPException(status_code=400, detail="laundry_id is required")
+
+    is_plat = is_platform_context(current_user)
+    is_plat_admin = bool(current_user.get("platform_admin")) or (
+        str(current_user.get("role") or "").upper() == "PLATFORM_ADMIN"
+    )
+    if not is_plat:
+        session_lid = resolve_laundry_id(current_user)
+        if new_lid != session_lid:
+            raise HTTPException(
+                status_code=403,
+                detail="Only a platform administrator can assign a quotation to another laundry",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail="Quotation is already assigned to your laundry",
+        )
+    if is_plat and not is_plat_admin:
+        # Audited support entry: allowed only within its scoped laundry.
+        scoped_lid = resolve_laundry_id(current_user)
+        if new_lid != scoped_lid:
+            raise HTTPException(status_code=403, detail="Support entry is scoped to one laundry")
+
+    updated = repo.reassign_laundry(qid, new_lid)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Quotation not found")
+    return hydrate_quotation(updated, new_lid)
 
 
 # ─── Garment tags (QR) ──────────────────────────────────────────────────────────
