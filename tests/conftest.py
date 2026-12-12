@@ -50,6 +50,7 @@ DEPENDENT_MODULES = [
     "quotation_service.mongodb_repository",
     "quotation_service.routers.chat",
     "quotation_service.routers.admin_database",
+    "quotation_service.routers.cron",
     "quotation_service.services.synchronization_service",
     "quotation_service.services.local_sync_service",
     "quotation_service.services.verification_service",
@@ -64,6 +65,7 @@ GUARDED_HANDLES = [
     ("quotation_service.mongodb_repository", "quotations_collection"),
     ("quotation_service.routers.chat", "chat_collection"),
     ("quotation_service.routers.chat", "chat_messages_collection"),
+    ("quotation_service.routers.cron", "sync_queue_collection"),
 ]
 
 
