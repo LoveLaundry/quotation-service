@@ -16,36 +16,25 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-# Known production frontend origins. Used as a safe default so the API is never
-# wide-open ("*") yet never fully locked down. Mirrors main.py's hardcoded list.
-DEFAULT_ALLOWED_ORIGINS = [
+# Canonical production frontend origins. Localhost origins are only allowed
+# outside production (ENVIRONMENT/APP_ENV=development|dev|local|test or DEBUG).
+PRODUCTION_ALLOWED_ORIGINS = [
     "https://lovelaundry-manager.vercel.app",
     "https://system-lovelaundry-lk.vercel.app",
     "https://lovelaundry-shop-app.vercel.app",
+    "https://shop.lovelaundry.lk",
+    "https://hotel.lovelaundry.lk",
+    "https://linen.lovelaundry.lk",
     "https://hotels-manager-amber.vercel.app",
     "https://hotels-manager.vercel.app",
     "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
+    "https://public.lovelaundry.lk",
+]
 
-    "https://system-lovelaundry-lk.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://lovelaundry-manager.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
+LOCAL_DEV_ORIGINS = [
     "http://localhost",
+    "http://localhost:3000",
+    "http://localhost:5173",
     "http://localhost:5174",
     "http://localhost:5175",
     "http://localhost:5176",
@@ -55,6 +44,14 @@ DEFAULT_ALLOWED_ORIGINS = [
     "http://localhost:8820",
     "http://127.0.0.1:8820",
 ]
+
+_DEV_ENVIRONMENTS = {"development", "dev", "local", "test"}
+
+
+def _is_dev_environment() -> bool:
+    env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "").strip().lower()
+    debug = os.getenv("DEBUG", "").strip().lower() in {"1", "true", "yes"}
+    return env in _DEV_ENVIRONMENTS or debug
 
 # A client-supplied correlation id is echoed back in `X-Request-Id`. It is
 # attacker-controlled, so it is only trusted when it matches this shape —
@@ -187,24 +184,32 @@ def _generate_req_id() -> str:
 
 
 def _resolve_origins(origins) -> list[str]:
-    """Resolve the CORS allowlist: an explicit list wins; otherwise read the
-    CORS_ORIGINS env var and merge in known-good defaults. Never allows "*"."""
+    """Resolve the CORS allowlist.
+
+    An explicit ``origins`` list or ``ALLOWED_ORIGINS``/``CORS_ORIGINS`` env var
+    (CSV) overrides the built-in defaults entirely; "*" is never accepted.
+    Localhost dev origins are appended only outside production.
+    """
     if origins is not None:
         configured = [o.strip() for o in origins if o.strip() and o.strip() != "*"]
-    else:
-        # Honor both env names (platform uses ALLOWED_ORIGINS, local tooling
-        # historically used CORS_ORIGINS) and merge them.
-        raw = ",".join(
-            part
-            for part in (os.getenv("CORS_ORIGINS", ""), os.getenv("ALLOWED_ORIGINS", ""))
-            if part.strip()
-        )
-        configured = [
-            o.strip()
-            for o in raw.split(",")
-            if o.strip() and o.strip() != "*"
-        ]
-    return list(dict.fromkeys(configured + DEFAULT_ALLOWED_ORIGINS))
+        if configured:
+            return list(dict.fromkeys(configured))
+    raw = ",".join(
+        part
+        for part in (os.getenv("ALLOWED_ORIGINS", ""), os.getenv("CORS_ORIGINS", ""))
+        if part.strip()
+    )
+    configured = [
+        o.strip()
+        for o in raw.split(",")
+        if o.strip() and o.strip() != "*"
+    ]
+    if configured:
+        return list(dict.fromkeys(configured))
+    resolved = list(PRODUCTION_ALLOWED_ORIGINS)
+    if _is_dev_environment():
+        resolved += [o for o in LOCAL_DEV_ORIGINS if o not in resolved]
+    return resolved
 
 
 def apply_security(app: FastAPI, rate_limit: int = 300, origins: list[str] | None = None) -> None:
