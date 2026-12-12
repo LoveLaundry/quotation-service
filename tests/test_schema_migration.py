@@ -1,10 +1,8 @@
 """The startup migration must add multi-tenancy columns to existing tables."""
 
-import os
 import sys
 from pathlib import Path
 
-import pytest
 from sqlalchemy import create_engine, text
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

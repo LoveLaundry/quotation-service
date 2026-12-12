@@ -6,8 +6,8 @@ import secrets
 from bson import ObjectId
 
 from .repository import QuotationRepository
-from .config import MONGODB_COLLECTION, PUBLIC_LAUNDRY_ID
-from .crypto_helper import encrypt_dict, decrypt_dict, get_search_token
+from .config import PUBLIC_LAUNDRY_ID
+from .crypto_helper import encrypt_dict, decrypt_dict
 from .database.main_db import quotations_collection
 from .repositories.main_repository import bump_version, enqueue_delete, enqueue_sync
 from .services.verification_service import attach_verification_to, attach_verifications_bulk
@@ -299,7 +299,6 @@ class MongoDBQuotationRepository(QuotationRepository):
 
     def close(self):
         """Close the MongoDB connection"""
-        pass
 
     # ─── Garment tags ──────────────────────────────────────────────────────────
     @property
