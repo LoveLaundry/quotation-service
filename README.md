@@ -48,3 +48,26 @@ Fully offline — Mongo is mocked with `mongomock`.
 
 Vercel Python serverless. Schema creation/migrations and the sync worker run
 in the FastAPI `lifespan` handler; the worker is skipped when `VERCEL=1`.
+
+## Docker & VPS deployment
+
+`Dockerfile`, `.dockerignore`, `docker-compose.yml` and `.env.example` are
+provided. The container joins the shared `lovelaundry` Docker network as
+`quotation-backend`, the hostname the front-end nginx configs proxy to.
+
+```bash
+cp .env.example .env   # set real values (JWT_SECRET, MASTER_KEY, DATABASE_URL, ...)
+docker compose up -d --build
+```
+
+The service binds `127.0.0.1:${PORT:-8003}` → `8000`; front it with a host
+reverse proxy for TLS. GitHub Actions deploys on push to `main`:
+
+- **Vercel** — when `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`
+  secrets are configured.
+- **Any VPS** (Hostinger, AWS EC2, ...) — when `VPS_HOST`, `VPS_USER` and
+  `VPS_SSH_KEY` secrets are set (`VPS_PORT` optional, default 22). The
+  workflow rsyncs the repository to `VPS_DEPLOY_PATH` (variable, default
+  `/opt/<repo>`) and runs `docker compose up -d --build --wait`. The server
+  needs Docker Engine + the Compose plugin, and a `.env` file in the deploy
+  directory — deploys never overwrite it.

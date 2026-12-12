@@ -1,4 +1,19 @@
+name: quotation-service
+
 services:
-  app:
+  quotation-backend:
     build: .
+    image: lovelaundry-quotation-backend:latest
+    container_name: quotation-backend
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:${PORT:-8003}:8000"
     restart: unless-stopped
+    networks:
+      - lovelaundry
+
+networks:
+  lovelaundry:
+    name: lovelaundry
