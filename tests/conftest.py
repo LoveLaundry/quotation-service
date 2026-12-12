@@ -15,6 +15,7 @@ from mongomock import MongoClient
 # Must be set before quotation_service.config is imported: DB_TYPE is derived
 # from DATABASE_URL at import time and these tests exercise the MongoDB backend.
 os.environ.setdefault("DATABASE_URL", "mongodb://localhost:27017")
+os.environ.setdefault("RATE_LIMIT_STORE", "memory")
 # Pin every Mongo role at localhost. ``auth_helper`` calls load_dotenv() at
 # import time, so without these the .env Atlas URI leaks into os.environ and
 # pymongo resolves the production cluster's SRV record during import — which
@@ -32,6 +33,7 @@ COLLECTION_NAMES = [
     "sync_queue_collection",
     "sync_status_collection",
     "sync_logs_collection",
+    "rate_limit_counters_collection",
     "chat_collection",
     "chat_messages_collection",
     "hotels_collection",
