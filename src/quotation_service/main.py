@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from typing import Union
+from contextlib import asynccontextmanager
 from datetime import datetime
 from sqlalchemy import text
 
@@ -87,7 +88,46 @@ if SENTRY_DSN:
         traces_sample_rate=0.1,
     )
 
-app = FastAPI(title="Quotation Service", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup: create schema/indexes (+ SQL migration); shutdown: stop the
+    sync worker and close connections."""
+    try:
+        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+            from .database import Base, engine
+
+            if engine:
+                await asyncio.to_thread(Base.metadata.create_all, bind=engine)
+            await asyncio.to_thread(_migrate_quotation_schema)
+        else:
+            await asyncio.to_thread(ensure_indexes)
+    except Exception:
+        logger.exception("Failed to initialize database schema on startup")
+
+    # The sync worker (MAIN -> SECONDARY replication) must run for every
+    # database backend; background threads are unreliable in Vercel
+    # serverless, so skip there.
+    if not ON_VERCEL:
+        try:
+            synchronization_service.start_worker()
+        except Exception:
+            logger.exception("Failed to start sync worker")
+    yield
+    try:
+        await asyncio.to_thread(synchronization_service.stop_worker)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_connections)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_all)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+
+
+app = FastAPI(lifespan=lifespan, title="Quotation Service", version="1.0.0")
 
 apply_security(app, rate_limit=300)
 app.add_middleware(TenantClaimsMiddleware)
@@ -102,34 +142,6 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 app.include_router(admin_database_router)
 app.include_router(chat_router)
-
-
-@app.on_event("startup")
-def startup_event():
-    """Initialize database schema on startup"""
-    try:
-        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
-            from .database import Base, engine
-
-            if engine:
-                Base.metadata.create_all(bind=engine)
-            _migrate_quotation_schema()
-        else:
-            ensure_indexes()
-    except Exception:
-        logger.exception("Failed to initialize database schema on startup")
-
-    # The sync worker (MAIN -> SECONDARY replication) must run for every
-    # database backend. It used to live inside _migrate_quotation_schema,
-    # whose SQL-only guard returned early for MongoDB, so the worker silently
-    # never started on the production Mongo setup. Background threads are
-    # unreliable in Vercel serverless, so skip there (same rule as the other
-    # services).
-    if not ON_VERCEL:
-        try:
-            synchronization_service.start_worker()
-        except Exception:
-            logger.exception("Failed to start sync worker")
 
 
 def _sqlite_column_exists(conn, table: str, column: str) -> bool:
@@ -182,23 +194,6 @@ def _migrate_quotation_schema():
         logger.info("Quotation schema migration check completed")
     except Exception:
         logger.exception("Quotation schema migration failed")
-
-
-@app.on_event("shutdown")
-def shutdown_event():
-    """Close database connections on shutdown"""
-    try:
-        synchronization_service.stop_worker()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
-    try:
-        close_connections()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
-    try:
-        close_all()
-    except Exception:
-        logger.warning("non-fatal error suppressed", exc_info=True)
 
 
 @app.get("/")
