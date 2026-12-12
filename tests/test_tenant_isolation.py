@@ -288,3 +288,21 @@ def test_endpoint_guest_shop_route_is_scoped_to_the_public_storefront(api):
     titles = {q["quotation_title"] for q in r.json()}
     assert titles == {"shop-public", "shop-legacy"}
     assert "shop-foreign" not in titles
+
+
+def test_strict_mode_hides_unstamped_documents(monkeypatch):
+    """Phase 3.16: without ALLOW_LEGACY_UNSTAMPED, unstamped documents are
+    invisible to every tenant — the legacy $or fallback is gone."""
+    monkeypatch.delenv("ALLOW_LEGACY_UNSTAMPED", raising=False)
+    assert laundry_match(LOVE_LAUNDRY_ID) == {"laundry_id": LOVE_LAUNDRY_ID}
+    with pytest.raises(HTTPException) as exc:
+        assert_same_laundry({"_id": "x"}, LOVE_LAUNDRY_ID)
+    assert exc.value.status_code == 404
+    # Stamped documents still resolve.
+    assert_same_laundry({"laundry_id": LOVE_LAUNDRY_ID}, LOVE_LAUNDRY_ID)
+
+
+def test_legacy_flag_restores_unstamped_fallback(monkeypatch):
+    monkeypatch.setenv("ALLOW_LEGACY_UNSTAMPED", "1")
+    assert "$or" in laundry_match(LOVE_LAUNDRY_ID)
+    assert_same_laundry({"_id": "x"}, LOVE_LAUNDRY_ID)
