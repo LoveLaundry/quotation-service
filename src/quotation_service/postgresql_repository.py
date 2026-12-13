@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from .repository import QuotationRepository
 from .models import Quotation, GarmentTag
-from .tenancy import LOVE_LAUNDRY_ID
+from .tenancy import LOVE_LAUNDRY_ID, _legacy_unstamped_allowed
 
 
 class PostgreSQLQuotationRepository(QuotationRepository):
@@ -21,7 +21,7 @@ class PostgreSQLQuotationRepository(QuotationRepository):
         ``lovelaundry`` (the sole pre-tenancy tenant) also matches rows whose
         nullable ``laundry_id`` is NULL, so historical rows stay readable.
         """
-        if laundry_id == LOVE_LAUNDRY_ID:
+        if laundry_id == LOVE_LAUNDRY_ID and _legacy_unstamped_allowed():
             return or_(column == laundry_id, column.is_(None))
         return column == laundry_id
 

@@ -22,6 +22,8 @@ raw_quotations_collection: Collection = _db.get_collection("quotations")
 sync_status_collection: Collection = _db.get_collection("sync_status")
 sync_queue_collection: Collection = _db.get_collection("sync_queue")
 sync_logs_collection: Collection = _db.get_collection("sync_logs")
+# Shared rate-limit counters (infra, not tenant data).
+rate_limit_counters_collection: Collection = _db.get_collection("rate_limit_counters")
 
 # Public chatbot conversations (guest <-> bot/admin).
 chat_collection: Collection = _db.get_collection("chat_conversations")
@@ -45,6 +47,7 @@ def ensure_indexes():
     """Create all required indexes on the MAIN database."""
     # Quotations indexes
     raw_quotations_collection.create_index("client_name_search")
+    rate_limit_counters_collection.create_index("expire_at", expireAfterSeconds=0)
     raw_quotations_collection.create_index("created_at")
     raw_quotations_collection.create_index("tag")
     raw_quotations_collection.create_index("hotel_id")

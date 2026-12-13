@@ -48,7 +48,7 @@ def _quotation(client_name, title, tag, laundry_id):
 def guest(monkeypatch):
     raw = mongomock.MongoClient().get_database("test")["quotations"]
     public_q = raw.insert_one(_quotation("Public Guest", "Public order", "shop", "lovelaundry"))
-    legacy_q = raw.insert_one(_quotation("Legacy Guest", "Legacy order", "shop", None))
+    raw.insert_one(_quotation("Legacy Guest", "Legacy order", "shop", None))
     foreign_q = raw.insert_one(_quotation("Foreign Guest", "Foreign order", "shop", "otherlaundry"))
 
     tags = raw.database["garment_tags"]

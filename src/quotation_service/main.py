@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from typing import Union
-from datetime import datetime
+from contextlib import asynccontextmanager
 from sqlalchemy import text
 
 from .app_time import utc_iso_z
@@ -43,9 +43,11 @@ from .database.main_db import ensure_indexes
 from .database.connection_manager import close_all
 from .routers.admin_database import router as admin_database_router
 from .routers.chat import router as chat_router
+from .routers.cron import router as cron_router
 from .services import synchronization_service
 
 
+import asyncio
 import logging
 import os
 import sentry_sdk
@@ -54,68 +56,9 @@ import sentry_sdk
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Known production frontend origins. Used as a safe default so the API is never
-# wide-open ("*") yet never fully locked down (which would break the live app if
-# the ALLOWED_ORIGINS env var is not injected by the platform).
-DEFAULT_ALLOWED_ORIGINS = [
-    "https://lovelaundry-manager.vercel.app",
-    "https://system-lovelaundry-lk.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
-
-    "https://system-lovelaundry-lk.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://lovelaundry-manager.vercel.app",
-    "https://lovelaundry-shop-app.vercel.app",
-    "https://hotels-manager-amber.vercel.app",
-    "https://hotels-manager.vercel.app",
-    "https://shops-manager.vercel.app",
-    "http://localhost",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5173",
-    "http://localhost:8101",
-    "http://127.0.0.1:8101",
-    "http://localhost:8820",
-    "http://127.0.0.1:8820",
-]
-
-# CORS configuration - prefer the platform-provided allowlist; otherwise use the
-# known-good production origins. Never fall back to "*".
-try:
-    ALLOWED_ORIGINS_ENV = os.getenv("ALLOWED_ORIGINS", "")
-    # Always keep the known-good production origins in the allowlist, and never
-    # accept a literal "*" (Starlette refuses "*" when credentials are enabled).
-    # This way a missing or misconfigured ALLOWED_ORIGINS env can never lock out
-    # the live frontend.
-    configured = [
-        o.strip()
-        for o in ALLOWED_ORIGINS_ENV.split(",")
-        if o.strip() and o.strip() != "*"
-    ]
-    ALLOWED_ORIGINS = list(dict.fromkeys(configured + list(DEFAULT_ALLOWED_ORIGINS)))
-    ALLOW_CREDENTIALS = True
-
-    logger.info(f"CORS configured with origins: {ALLOWED_ORIGINS}, credentials: {ALLOW_CREDENTIALS}")
-except Exception as e:
-    logger.warning(f"CORS configuration failed, using safe default: {e}")
-    ALLOWED_ORIGINS = list(DEFAULT_ALLOWED_ORIGINS)
-    ALLOW_CREDENTIALS = True
+# CORS allowlist is resolved inside security.apply_security():
+# ALLOWED_ORIGINS/CORS_ORIGINS env override > prod defaults (localhost only
+# outside production). Never falls back to "*".
 
 ON_VERCEL = os.getenv("VERCEL") == "1"
 
@@ -147,9 +90,48 @@ if SENTRY_DSN:
         traces_sample_rate=0.1,
     )
 
-app = FastAPI(title="Quotation Service", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup: create schema/indexes (+ SQL migration); shutdown: stop the
+    sync worker and close connections."""
+    try:
+        if DB_TYPE in (DatabaseType.POSTGRESQL, DatabaseType.SQLITE):
+            from .database import Base, engine
 
-apply_security(app, rate_limit=300, origins=ALLOWED_ORIGINS)
+            if engine:
+                await asyncio.to_thread(Base.metadata.create_all, bind=engine)
+            await asyncio.to_thread(_migrate_quotation_schema)
+        else:
+            await asyncio.to_thread(ensure_indexes)
+    except Exception:
+        logger.exception("Failed to initialize database schema on startup")
+
+    # The sync worker (MAIN -> SECONDARY replication) must run for every
+    # database backend; background threads are unreliable in Vercel
+    # serverless, so skip there.
+    if not ON_VERCEL:
+        try:
+            synchronization_service.start_worker()
+        except Exception:
+            logger.exception("Failed to start sync worker")
+    yield
+    try:
+        await asyncio.to_thread(synchronization_service.stop_worker)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_connections)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+    try:
+        await asyncio.to_thread(close_all)
+    except Exception:
+        logger.warning("non-fatal error suppressed", exc_info=True)
+
+
+app = FastAPI(lifespan=lifespan, title="Quotation Service", version="1.0.0")
+
+apply_security(app, rate_limit=300)
 app.add_middleware(TenantClaimsMiddleware)
 
 
@@ -162,34 +144,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 app.include_router(admin_database_router)
 app.include_router(chat_router)
-
-
-@app.on_event("startup")
-def startup_event():
-    """Initialize database schema on startup"""
-    try:
-        if DB_TYPE != DatabaseType.MONGODB:
-            from .database import Base, engine
-
-            if engine:
-                Base.metadata.create_all(bind=engine)
-            _migrate_quotation_schema()
-        else:
-            ensure_indexes()
-    except Exception:
-        logger.exception("Failed to initialize database schema on startup")
-
-    # The sync worker (MAIN -> SECONDARY replication) must run for every
-    # database backend. It used to live inside _migrate_quotation_schema,
-    # whose SQL-only guard returned early for MongoDB, so the worker silently
-    # never started on the production Mongo setup. Background threads are
-    # unreliable in Vercel serverless, so skip there (same rule as the other
-    # services).
-    if not ON_VERCEL:
-        try:
-            synchronization_service.start_worker()
-        except Exception:
-            logger.exception("Failed to start sync worker")
+app.include_router(cron_router)
 
 
 def _sqlite_column_exists(conn, table: str, column: str) -> bool:
@@ -244,23 +199,6 @@ def _migrate_quotation_schema():
         logger.exception("Quotation schema migration failed")
 
 
-@app.on_event("shutdown")
-def shutdown_event():
-    """Close database connections on shutdown"""
-    try:
-        synchronization_service.stop_worker()
-    except Exception:
-        pass
-    try:
-        close_connections()
-    except Exception:
-        pass
-    try:
-        close_all()
-    except Exception:
-        pass
-
-
 @app.get("/")
 def root():
     return {
@@ -270,16 +208,48 @@ def root():
     }
 
 
+def _database_reachable() -> bool:
+    """Best-effort connectivity check for the configured DB_TYPE."""
+    try:
+        if DB_TYPE == DatabaseType.MONGODB:
+            from .database.connection_manager import ROLE_MAIN, ping
+
+            return ping(ROLE_MAIN)
+        from .database import engine
+
+        if engine is None:
+            return False
+        with engine.connect() as conn:
+            conn.exec_driver_sql("SELECT 1")
+        return True
+    except Exception:
+        logger.exception("Database health check failed")
+        return False
+
+
+@app.get("/live")
+async def live():
+    """Cheap liveness probe — no I/O."""
+    return {"status": "ok"}
+
+
 @app.get("/health")
-def health():
-    return {
-        "status": "ok",
+async def health():
+    db_ok = await asyncio.to_thread(_database_reachable)
+    rate_limiting = any(
+        getattr(m.cls, "__name__", "") == "RateLimitMiddleware"
+        for m in app.user_middleware
+    )
+    payload = {
+        "status": "ok" if db_ok else "degraded",
+        "database": DB_TYPE.value,
         "security": {
             "headers": True,
-            "rate_limiting": True,
+            "rate_limiting": rate_limiting,
             "insecure_defaults": insecure_flags(),
         },
     }
+    return JSONResponse(status_code=200 if db_ok else 503, content=payload)
 
 
 def _with_link_state(quotations, laundry_id: str | None) -> list[dict]:

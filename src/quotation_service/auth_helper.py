@@ -1,48 +1,26 @@
-import os
-from datetime import datetime, timedelta, timezone
+"""JWT auth helpers for Quotation Service.
+
+The shared token core (secret loading, ``create_access_token``,
+``verify_token``, bearer scheme) lives in ``ll_common.auth``; this module
+keeps the quotation-service-specific dependencies.
+"""
 from fastapi import HTTPException, Security, status
-from fastapi.security import HTTPBearer
-import jwt
 
-from dotenv import load_dotenv
+from .ll_common import auth as _impl
 
-# Same reasoning as crypto_helper: the secret must be resolvable whatever the
-# import order is, otherwise the service either refuses to start or — worse —
-# verifies tokens with a different key than the one that issued them.
-load_dotenv()
+JWT_SECRET = _impl.JWT_SECRET
+JWT_ALGORITHM = _impl.JWT_ALGORITHM
+security = _impl.security
+verify_token = _impl.verify_token
 
-_jwt_secret = os.getenv("JWT_SECRET")
-if not _jwt_secret:
-    raise RuntimeError("FATAL: JWT_SECRET environment variable is not set. Refusing to start.")
-JWT_SECRET = _jwt_secret
-JWT_ALGORITHM = "HS256"
 
-security = HTTPBearer()
+def __getattr__(name: str):
+    return getattr(_impl, name)
 
 
 def create_access_token(data: dict, expires_in_hours: int = 24) -> str:
     """Create a signed JWT token containing user info."""
-    payload = data.copy()
-    now = datetime.now(timezone.utc)
-    payload["exp"] = now + timedelta(hours=expires_in_hours)
-    payload["iat"] = now
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
-
-
-def verify_token(token: str) -> dict:
-    """Verify and decode a JWT token."""
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        return payload
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has expired"
-        )
-    except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication token",
-        )
+    return _impl.create_access_token(data, expires_in_hours)
 
 
 def get_current_user(credentials=Security(security)) -> dict:
