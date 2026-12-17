@@ -23,8 +23,11 @@ from quotation_service.crypto_helper import (
     ENVELOPE_ALGORITHM,
     ENVELOPE_KEY_ID,
     ENVELOPE_VERSION,
+    CipherHandler,
+    DEFAULT_CIPHER,
     decrypt_dict,
     encrypt_dict,
+    register_cipher,
 )
 
 SENSITIVE = ["client_name", "line_items"]
@@ -127,3 +130,70 @@ def test_decryption_error_does_not_leak_the_ciphertext():
     assert "00" * 64 not in message
     # The exception *type* is kept for diagnosis, the payload is not.
     assert "InvalidTag" in message
+
+
+# ---------------------------------------------------------------------------
+# Pluggable cipher registry
+# ---------------------------------------------------------------------------
+
+
+def _test_encrypt(plaintext: bytes, data_key: bytes, *, rounds: int = 1) -> bytes:
+    """Test-only cipher: round count prefix + XOR with the data key."""
+    body = bytes(b ^ data_key[i % len(data_key)] for i, b in enumerate(plaintext))
+    return bytes([rounds]) + body
+
+
+def _test_decrypt(ciphertext: bytes, data_key: bytes, *, rounds: int = 1) -> bytes:
+    assert ciphertext[0] == rounds, "handler did not receive the stored rounds"
+    return bytes(
+        b ^ data_key[i % len(data_key)] for i, b in enumerate(ciphertext[1:])
+    )
+
+
+TEST_CIPHER = CipherHandler(name="test-xor", encrypt=_test_encrypt, decrypt=_test_decrypt)
+
+
+def test_default_cipher_round_trip_records_method_and_rounds(monkeypatch):
+    monkeypatch.delenv("ENCRYPTION_METHOD", raising=False)
+    monkeypatch.delenv("ENCRYPTION_ROUNDS", raising=False)
+
+    encrypted = encrypt_dict(_doc(), SENSITIVE)
+    meta = encrypted["encryption_metadata"]
+    assert meta["method"] == DEFAULT_CIPHER
+    assert meta["rounds"] == 1
+
+    decrypted = decrypt_dict(encrypted, SENSITIVE)
+    assert decrypted["client_name"] == "Ada Lovelace"
+
+
+def test_legacy_document_without_method_still_decrypts():
+    encrypted = encrypt_dict(_doc(), SENSITIVE)
+    encrypted["encryption_metadata"].pop("method")
+    encrypted["encryption_metadata"].pop("rounds")
+
+    decrypted = decrypt_dict(encrypted, SENSITIVE)
+    assert decrypted["client_name"] == "Ada Lovelace"
+    assert decrypted["line_items"] == [{"item_name": "Coat"}]
+
+
+def test_custom_cipher_selected_by_env_round_trips(monkeypatch):
+    register_cipher(TEST_CIPHER, replace=True)
+    monkeypatch.setenv("ENCRYPTION_METHOD", "test-xor")
+    monkeypatch.setenv("ENCRYPTION_ROUNDS", "3")
+
+    encrypted = encrypt_dict(_doc(), SENSITIVE)
+    meta = encrypted["encryption_metadata"]
+    assert meta["method"] == "test-xor"
+    assert meta["rounds"] == 3
+
+    decrypted = decrypt_dict(encrypted, SENSITIVE)
+    assert decrypted["client_name"] == "Ada Lovelace"
+    assert decrypted["line_items"] == [{"item_name": "Coat"}]
+
+
+def test_unknown_encryption_method_raises():
+    encrypted = encrypt_dict(_doc(), SENSITIVE)
+    encrypted["encryption_metadata"]["method"] = "does-not-exist"
+
+    with pytest.raises(ValueError, match="Unknown encryption method"):
+        decrypt_dict(encrypted, SENSITIVE)
