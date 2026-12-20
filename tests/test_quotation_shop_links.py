@@ -38,6 +38,18 @@ def _platform_token():
     )
 
 
+def _tenant_token(laundry_id=LAUNDRY):
+    """An ordinary tenant staff user (never a platform admin)."""
+    return create_access_token(
+        {
+            "sub": "staff-user",
+            "role": "ADMIN",
+            "laundry_id": laundry_id,
+            "laundries": [{"id": laundry_id, "status": "ACTIVE"}],
+        }
+    )
+
+
 @pytest.fixture
 def api(monkeypatch):
     raw = mongomock.MongoClient().get_database("test")["quotations"]
@@ -276,8 +288,8 @@ def test_platform_link_requires_an_explicit_laundry(api):
     assert links.count_documents({}) == 0
 
 
-def test_platform_wide_list_overlays_the_shop_link(api):
-    """The platform hierarchy reads without a tenant: links must still show."""
+def test_platform_admin_list_with_tenant_overlays_the_shop_link(api):
+    """A platform admin names the tenant explicitly; links must still show."""
     client, raw, links = api
     created = _create_shop_quotation(client)
     qid = created["id"]
@@ -291,9 +303,51 @@ def test_platform_wide_list_overlays_the_shop_link(api):
 
     listed = client.get(
         "/quotations",
+        params={"laundry_id": LAUNDRY},
         headers={"Authorization": f"Bearer {_platform_token()}"},
     )
     assert listed.status_code == 200, listed.text
     row = next(q for q in listed.json() if q["id"] == qid)
     assert row["shop_id"] == "grand-shop"
     assert row["shop_code"] == "GS-01"
+
+
+def test_platform_admin_opens_a_quotation_with_its_tenant(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client)
+    qid = created["id"]
+
+    opened = client.get(
+        f"/quotations/{qid}",
+        params={"laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_platform_token()}"},
+    )
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["id"] == qid
+
+    tags = client.get(
+        f"/quotations/{qid}/tags",
+        params={"laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_platform_token()}"},
+    )
+    assert tags.status_code == 200, tags.text
+
+    # Without a tenant the platform admin gets an explicit error, not a leak.
+    missing = client.get(
+        f"/quotations/{qid}",
+        headers={"Authorization": f"Bearer {_platform_token()}"},
+    )
+    assert missing.status_code == 400
+    assert "laundry_id" in missing.json()["detail"]
+
+
+def test_tenant_user_cannot_use_laundry_id_to_cross_tenants(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client, OTHER)
+
+    crossed = client.get(
+        f"/quotations/{created['id']}",
+        params={"laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_tenant_token(LAUNDRY)}"},
+    )
+    assert crossed.status_code == 404

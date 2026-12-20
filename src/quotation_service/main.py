@@ -303,46 +303,61 @@ def get_all_quotations(
     current_user: dict = Depends(get_current_user),
 ):
     """Get quotations, optionally scoped by tag, hotel/shop link, or laundry."""
-    if is_platform_context(current_user):
+    is_plat_admin = bool(current_user.get("platform_admin")) or (
+        str(current_user.get("role") or "").upper() == "PLATFORM_ADMIN"
+    )
+    if is_plat_admin:
         lid = (laundry_id or current_user.get("laundry_id") or "").strip().lower() or None
+        if not lid:
+            raise HTTPException(
+                status_code=400,
+                detail="laundry_id is required for a platform-admin read",
+            )
     else:
+        # Tenant users and audited support-entry sessions stay scoped to the
+        # laundry in their token; an explicit laundry_id is never honoured.
         lid = resolve_laundry_id(current_user)
 
-    if hotel_id:
-        # Legacy hotel quotations plus quotations linked through the side-car
-        # table. A platform admin may link any historical quotation, regardless
-        # of its original tag.
-        quotations = list(repo.get_by_hotel(hotel_id, laundry_id=lid))
-        seen = {str(q.get("id")) for q in quotations}
-        for qid in hotel_links.quotation_ids_by_hotel(hotel_id, lid or ""):
-            if qid in seen:
-                continue
-            linked = repo.get_by_id(qid, laundry_id=lid)
-            if linked:
-                quotations.append(linked)
-                seen.add(qid)
-    elif shop_id:
-        # Stored shop associations plus platform-admin side-car links. Matching
-        # is case-insensitive so legacy ids keep resolving.
-        wanted = shop_id.strip().lower()
-        quotations = [
-            q
-            for q in repo.get_all(laundry_id=lid)
-            if str(q.get("shop_id") or "").strip().lower() == wanted
-        ]
-        seen = {str(q.get("id")) for q in quotations}
-        for qid in shop_links.quotation_ids_by_shop(shop_id, lid or ""):
-            if qid in seen:
-                continue
-            linked = repo.get_by_id(qid, laundry_id=lid)
-            if linked:
-                quotations.append(linked)
-                seen.add(qid)
-    elif tag:
-        quotations = repo.get_by_tag(tag, laundry_id=lid)
-    else:
-        quotations = repo.get_all(laundry_id=lid)
-    return _with_link_state(quotations, lid)
+    scope_token = use_platform_tenant(lid) if is_plat_admin and lid else None
+    try:
+        if hotel_id:
+            # Legacy hotel quotations plus quotations linked through the side-car
+            # table. A platform admin may link any historical quotation, regardless
+            # of its original tag.
+            quotations = list(repo.get_by_hotel(hotel_id, laundry_id=lid))
+            seen = {str(q.get("id")) for q in quotations}
+            for qid in hotel_links.quotation_ids_by_hotel(hotel_id, lid or ""):
+                if qid in seen:
+                    continue
+                linked = repo.get_by_id(qid, laundry_id=lid)
+                if linked:
+                    quotations.append(linked)
+                    seen.add(qid)
+        elif shop_id:
+            # Stored shop associations plus platform-admin side-car links. Matching
+            # is case-insensitive so legacy ids keep resolving.
+            wanted = shop_id.strip().lower()
+            quotations = [
+                q
+                for q in repo.get_all(laundry_id=lid)
+                if str(q.get("shop_id") or "").strip().lower() == wanted
+            ]
+            seen = {str(q.get("id")) for q in quotations}
+            for qid in shop_links.quotation_ids_by_shop(shop_id, lid or ""):
+                if qid in seen:
+                    continue
+                linked = repo.get_by_id(qid, laundry_id=lid)
+                if linked:
+                    quotations.append(linked)
+                    seen.add(qid)
+        elif tag:
+            quotations = repo.get_by_tag(tag, laundry_id=lid)
+        else:
+            quotations = repo.get_all(laundry_id=lid)
+        return _with_link_state(quotations, lid)
+    finally:
+        if scope_token is not None:
+            reset_platform_tenant(scope_token)
 
 
 @app.get(
@@ -354,6 +369,29 @@ def get_shop_quotations_guest(repo: QuotationRepository = Depends(get_repository
     return repo.get_public_shop_quotations()
 
 
+def _resolve_read_laundry(
+    current_user: dict, laundry_id: str | None
+) -> tuple[str, object | None]:
+    """Tenant to read and the platform scope token to reset afterwards.
+
+    A platform administrator has no tenant login: the tenant is then an
+    explicit, audited part of the request. Everyone else stays scoped to the
+    laundry in their token; an explicit laundry_id is never honoured.
+    """
+    is_plat_admin = bool(current_user.get("platform_admin")) or (
+        str(current_user.get("role") or "").upper() == "PLATFORM_ADMIN"
+    )
+    if not is_plat_admin:
+        return resolve_laundry_id(current_user), None
+    lid = (laundry_id or current_user.get("laundry_id") or "").strip().lower() or None
+    if not lid:
+        raise HTTPException(
+            status_code=400,
+            detail="laundry_id is required for a platform-admin read",
+        )
+    return lid, use_platform_tenant(lid)
+
+
 @app.get(
     "/quotations/{quotation_id}",
     response_model=QuotationResponse,
@@ -361,18 +399,23 @@ def get_shop_quotations_guest(repo: QuotationRepository = Depends(get_repository
 )
 def get_quotation(
     quotation_id: Union[int, str],
+    laundry_id: str | None = None,
     repo: QuotationRepository = Depends(get_repository),
     current_user: dict = Depends(get_current_user),
 ):
-    # MongoDB uses string IDs, PostgreSQL uses integers
-    lid = resolve_laundry_id(current_user)
-    quotation = repo.get_by_id(_norm_qid(quotation_id), laundry_id=lid)
+    # MongoDB uses string IDs, PostgreSQL uses integers.
+    lid, scope_token = _resolve_read_laundry(current_user, laundry_id)
+    try:
+        quotation = repo.get_by_id(_norm_qid(quotation_id), laundry_id=lid)
 
-    # Guard the oracle: a foreign/missing quotation is a 404, never a leak.
-    assert_same_laundry(quotation, lid, "Quotation")
-    if not quotation:
-        raise HTTPException(status_code=404, detail="Quotation not found")
-    return hydrate_quotation(quotation, lid)
+        # Guard the oracle: a foreign/missing quotation is a 404, never a leak.
+        assert_same_laundry(quotation, lid, "Quotation")
+        if not quotation:
+            raise HTTPException(status_code=404, detail="Quotation not found")
+        return hydrate_quotation(quotation, lid or LOVE_LAUNDRY_ID)
+    finally:
+        if scope_token is not None:
+            reset_platform_tenant(scope_token)
 
 
 @app.post(
@@ -905,27 +948,32 @@ def create_quotation_tags(
 )
 def list_quotation_tags(
     quotation_id: Union[int, str],
+    laundry_id: str | None = None,
     repo: QuotationRepository = Depends(get_repository),
     current_user: dict = Depends(get_current_user),
 ):
     qid = _norm_qid(quotation_id)
-    lid = resolve_laundry_id(current_user)
-    tags = repo.list_tags(qid, laundry_id=lid)
-    return TagsResponse(
-        quotation_id=qid,
-        tags=[
-            TagOut(
-                id=t["id"],
-                code=t["code"],
-                quotation_id=t["quotation_id"],
-                line_item_id=t.get("line_item_id"),
-                label=t.get("label"),
-                created_at=t.get("created_at"),
-                tracking_url=_tracking_url(t["code"]),
-            )
-            for t in tags
-        ],
-    )
+    lid, scope_token = _resolve_read_laundry(current_user, laundry_id)
+    try:
+        tags = repo.list_tags(qid, laundry_id=lid)
+        return TagsResponse(
+            quotation_id=qid,
+            tags=[
+                TagOut(
+                    id=t["id"],
+                    code=t["code"],
+                    quotation_id=t["quotation_id"],
+                    line_item_id=t.get("line_item_id"),
+                    label=t.get("label"),
+                    created_at=t.get("created_at"),
+                    tracking_url=_tracking_url(t["code"]),
+                )
+                for t in tags
+            ],
+        )
+    finally:
+        if scope_token is not None:
+            reset_platform_tenant(scope_token)
 
 
 @app.get("/tags/{code}")
