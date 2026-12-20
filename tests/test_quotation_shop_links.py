@@ -50,6 +50,23 @@ def _tenant_token(laundry_id=LAUNDRY):
     )
 
 
+def _shop_token(shop_id="grand-shop", laundry_id=LAUNDRY, client_type="SHOP"):
+    """A client-portal session: signed client_scope, no staff claims."""
+    return create_access_token(
+        {
+            "sub": "shop-admin",
+            "auth_id": "shop-admin",
+            "token_kind": "client",
+            "client_scope": {
+                "laundry_id": laundry_id,
+                "client_name": "Grand Shop",
+                "client_type": client_type,
+                "shop_id": shop_id,
+            },
+        }
+    )
+
+
 @pytest.fixture
 def api(monkeypatch):
     raw = mongomock.MongoClient().get_database("test")["quotations"]
@@ -351,3 +368,49 @@ def test_tenant_user_cannot_use_laundry_id_to_cross_tenants(api):
         headers={"Authorization": f"Bearer {_tenant_token(LAUNDRY)}"},
     )
     assert crossed.status_code == 404
+
+
+def test_shop_client_catalog_includes_side_car_links(api):
+    client, raw, links = api
+    created = _create_shop_quotation(client)
+    qid = created["id"]
+
+    linked = client.patch(
+        f"/quotations/{qid}/link-shop",
+        json={"shop_id": "grand-shop", "laundry_id": LAUNDRY},
+        headers={"Authorization": f"Bearer {_token()}"},
+    )
+    assert linked.status_code == 200, linked.text
+
+    mine = client.get(
+        "/quotations/shop/catalog",
+        headers={"Authorization": f"Bearer {_shop_token()}"},
+    )
+    assert mine.status_code == 200, mine.text
+    assert [item["id"] for item in mine.json()["items"]] == [qid]
+
+    other = client.get(
+        "/quotations/shop/catalog",
+        headers={"Authorization": f"Bearer {_shop_token(shop_id='other-shop')}"},
+    )
+    assert other.status_code == 200, other.text
+    assert other.json()["items"] == []
+
+
+def test_shop_client_catalog_rejects_staff_and_hotel_sessions(api):
+    client, raw, links = api
+
+    staff = client.get(
+        "/quotations/shop/catalog",
+        headers={"Authorization": f"Bearer {_tenant_token()}"},
+    )
+    assert staff.status_code == 403
+
+    hotel = client.get(
+        "/quotations/shop/catalog",
+        headers={"Authorization": f"Bearer {_shop_token(client_type='HOTEL')}"},
+    )
+    assert hotel.status_code == 403
+
+    anonymous = client.get("/quotations/shop/catalog")
+    assert anonymous.status_code == 401

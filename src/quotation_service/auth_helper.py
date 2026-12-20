@@ -4,7 +4,7 @@ The shared token core (secret loading, ``create_access_token``,
 ``verify_token``, bearer scheme) lives in ``ll_common.auth``; this module
 keeps the quotation-service-specific dependencies.
 """
-from fastapi import HTTPException, Security, status
+from fastapi import HTTPException, Request, Security, status
 
 from .ll_common import auth as _impl
 
@@ -33,6 +33,39 @@ def get_current_user(credentials=Security(security)) -> dict:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Client session tokens are not valid for staff endpoints",
+        )
+    return payload
+
+
+def get_current_client(request: Request) -> dict:
+    """Resolve a live hotel/shop client session for client-facing routes.
+
+    Accepts the same httpOnly session cookie (or bearer token) as the other
+    services, but never grants staff access: the token must be a client token
+    with a ``client_scope`` and no laundry membership claims.
+    """
+    token = _impl.token_from_source(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+        )
+    payload = verify_token(token)
+    scope = payload.get("client_scope")
+    if (
+        payload.get("token_kind") != "client"
+        or not isinstance(scope, dict)
+        or "laundry_id" in payload
+        or "laundries" in payload
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This endpoint requires a client account",
+        )
+    if not str(scope.get("laundry_id") or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Client session is not associated with a laundry",
         )
     return payload
 

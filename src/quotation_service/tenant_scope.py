@@ -66,6 +66,20 @@ def reset_platform_tenant(token) -> None:
     _platform_tenant.reset(token)
 
 
+def use_client_tenant(laundry_id: str):
+    """Temporarily scope this request to a verified client's laundry.
+
+    Only for routes guarded by a client-session dependency: the value came from
+    the signed ``client_scope`` claim, never from the body or query string. The
+    token is reset in a ``finally`` block.
+    """
+    return _tenant.set(str(laundry_id or "").strip().lower())
+
+
+def reset_client_tenant(token) -> None:
+    _tenant.reset(token)
+
+
 def current_laundry_id() -> str:
     """Resolve (and memoise) the tenant for this request, or raise.
 

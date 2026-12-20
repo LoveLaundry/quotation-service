@@ -22,12 +22,14 @@ from .schemas import (
     ORDER_STATUSES,
     ORDER_STATUS_TRANSITIONS,
 )
-from .auth_helper import get_current_user, require_role
+from .auth_helper import get_current_client, get_current_user, require_role
 from .security import apply_security
 from .tenant_scope import (
     TenantClaimsMiddleware,
     insecure_flags,
+    reset_client_tenant,
     reset_platform_tenant,
+    use_client_tenant,
     use_platform_tenant,
 )
 from .tenancy import (
@@ -390,6 +392,73 @@ def _resolve_read_laundry(
             detail="laundry_id is required for a platform-admin read",
         )
     return lid, use_platform_tenant(lid)
+
+
+@app.get("/quotations/shop/catalog")
+def get_shop_quotation_catalog(
+    session: dict = Depends(get_current_client),
+    repo: QuotationRepository = Depends(get_repository),
+):
+    """The signed-in shop's own quotation catalog.
+
+    The shop is resolved from the signed ``client_scope`` claim. Stored shop
+    ids and platform-admin side-car links are both honoured; only this
+    laundry's rows are readable, through an explicit client tenant scope that
+    is reset after the request.
+    """
+    scope = session.get("client_scope") or {}
+    if str(scope.get("client_type") or "").upper() != "SHOP":
+        raise HTTPException(status_code=403, detail="This endpoint is for shop accounts")
+    lid = str(scope.get("laundry_id") or "").strip().lower()
+    sid = str(scope.get("shop_id") or "").strip()
+    client_name = str(scope.get("client_name") or "").strip()
+
+    scope_token = use_client_tenant(lid)
+    try:
+        wanted = sid.lower()
+        selected = []
+        for quotation in repo.get_all(laundry_id=lid):
+            if str(quotation.get("tag") or "").strip().lower() == "hotel":
+                continue
+            stored = str(quotation.get("shop_id") or "").strip().lower()
+            if wanted and stored == wanted:
+                selected.append(quotation)
+            elif (
+                not wanted
+                and client_name
+                and not stored
+                and str(quotation.get("client_name") or "").strip().lower()
+                == client_name.lower()
+            ):
+                selected.append(quotation)
+
+        seen = {str(quotation.get("id")) for quotation in selected}
+        if wanted:
+            for qid in shop_links.quotation_ids_by_shop(sid, lid):
+                if qid in seen:
+                    continue
+                linked = repo.get_by_id(qid, laundry_id=lid)
+                if linked and str(linked.get("tag") or "").strip().lower() != "hotel":
+                    selected.append(linked)
+                    seen.add(qid)
+
+        hydrated = _with_link_state(selected, lid)
+        return {
+            "items": [
+                {
+                    "id": quotation.get("id"),
+                    "client_name": quotation.get("client_name"),
+                    "quotation_title": quotation.get("quotation_title"),
+                    "status": quotation.get("status"),
+                    "shop_id": quotation.get("shop_id"),
+                    "line_items": quotation.get("line_items") or [],
+                }
+                for quotation in hydrated
+                if str(quotation.get("status") or "").strip().lower() != "cancelled"
+            ]
+        }
+    finally:
+        reset_client_tenant(scope_token)
 
 
 @app.get(
