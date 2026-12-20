@@ -57,16 +57,18 @@ def active_hotel_id(quotation_id: Any, laundry_id: str) -> Optional[str]:
 
 
 def link_states_by_laundry(laundry_id: str) -> dict[str, Optional[str]]:
-    """Map every known link state in a laundry: quotation id -> hotel id.
+    """Map every known link state: quotation id -> hotel id.
+
+    With a laundry id, only that tenant is read. Without one (platform-wide
+    hierarchy read), every tenant is read; quotation ids are globally unique.
 
     Inactive links are included with a ``None`` value so an explicit unlink can
     hide a legacy ``hotel_id`` in API responses without removing it from the
     stored quotation.
     """
     states: dict[str, Optional[str]] = {}
-    if not _text(laundry_id):
-        return states
-    for doc in _links.find({"laundry_id": _text(laundry_id)}):
+    query = {"laundry_id": _text(laundry_id)} if _text(laundry_id) else {}
+    for doc in _links.find(query):
         qid = str(doc.get("quotation_id") or "")
         if not qid:
             continue

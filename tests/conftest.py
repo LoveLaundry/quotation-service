@@ -40,6 +40,7 @@ COLLECTION_NAMES = [
     "hotels_collection",
     "shops_collection",
     "raw_quotation_hotel_links_collection",
+    "raw_quotation_shop_links_collection",
 ]
 
 # Modules whose module-level collection bindings must point at the mock.
@@ -47,6 +48,7 @@ COLLECTION_NAMES = [
 # handle at import time, so it must be reloaded after patching.
 DEPENDENT_MODULES = [
     "quotation_service.quotation_hotel_links",
+    "quotation_service.quotation_shop_links",
     "quotation_service.mongodb_repository",
     "quotation_service.routers.chat",
     "quotation_service.routers.admin_database",
@@ -62,6 +64,7 @@ DEPENDENT_MODULES = [
 GUARDED_HANDLES = [
     ("quotation_service.database.main_db", "raw_quotations_collection"),
     ("quotation_service.database.main_db", "raw_quotation_hotel_links_collection"),
+    ("quotation_service.database.main_db", "raw_quotation_shop_links_collection"),
     ("quotation_service.mongodb_repository", "quotations_collection"),
     ("quotation_service.routers.chat", "chat_collection"),
     ("quotation_service.routers.chat", "chat_messages_collection"),

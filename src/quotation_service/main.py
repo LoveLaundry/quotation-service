@@ -13,6 +13,7 @@ from .schemas import (
     QuotationUpdate,
     LinkHotelPayload,
     LinkLaundryPayload,
+    LinkShopPayload,
     QuotationResponse,
     QuotationAdvanceStatus,
     TagCreate,
@@ -39,6 +40,7 @@ from .tenancy import (
 )
 from .entity_display import hydrate_quotation, hydrate_quotations, registry_display
 from . import quotation_hotel_links as hotel_links
+from . import quotation_shop_links as shop_links
 from .database.main_db import ensure_indexes
 from .database.connection_manager import close_all
 from .routers.admin_database import router as admin_database_router
@@ -255,21 +257,35 @@ async def health():
 def _with_link_state(quotations, laundry_id: str | None) -> list[dict]:
     """Hydrate quotations and overlay the authoritative side-car link state."""
     hydrated = hydrate_quotations(quotations, laundry_id or LOVE_LAUNDRY_ID)
-    states = hotel_links.link_states_by_laundry(laundry_id or "")
+    hotel_states = hotel_links.link_states_by_laundry(laundry_id or "")
+    shop_states = shop_links.link_states_by_laundry(laundry_id or "")
     for quotation in hydrated:
         qid = str(quotation.get("id") or "")
-        if qid not in states:
-            continue
-        hid = states[qid]
-        quotation["hotel_id"] = hid
-        if hid:
-            _, code = registry_display(
-                tag="hotel", hotel_id=hid, shop_id=None, laundry_id=laundry_id or LOVE_LAUNDRY_ID
-            )
-            if code:
-                quotation["hotel_code"] = code
-        else:
-            quotation.pop("hotel_code", None)
+        # Platform-wide reads have no single tenant: resolve each quotation's
+        # registry display against its own laundry.
+        quote_lid = str(quotation.get("laundry_id") or laundry_id or LOVE_LAUNDRY_ID)
+        if qid in hotel_states:
+            hid = hotel_states[qid]
+            quotation["hotel_id"] = hid
+            if hid:
+                _, code = registry_display(
+                    tag="hotel", hotel_id=hid, shop_id=None, laundry_id=quote_lid
+                )
+                if code:
+                    quotation["hotel_code"] = code
+            else:
+                quotation.pop("hotel_code", None)
+        if qid in shop_states:
+            sid = shop_states[qid]
+            quotation["shop_id"] = sid
+            if sid:
+                _, code = registry_display(
+                    tag="shop", hotel_id=None, shop_id=sid, laundry_id=quote_lid
+                )
+                if code:
+                    quotation["shop_code"] = code
+            else:
+                quotation.pop("shop_code", None)
     return hydrated
 
 
@@ -281,11 +297,12 @@ def _with_link_state(quotations, laundry_id: str | None) -> list[dict]:
 def get_all_quotations(
     tag: str | None = None,
     hotel_id: str | None = None,
+    shop_id: str | None = None,
     laundry_id: str | None = None,
     repo: QuotationRepository = Depends(get_repository),
     current_user: dict = Depends(get_current_user),
 ):
-    """Get quotations, optionally scoped by tag, hotel link, or laundry."""
+    """Get quotations, optionally scoped by tag, hotel/shop link, or laundry."""
     if is_platform_context(current_user):
         lid = (laundry_id or current_user.get("laundry_id") or "").strip().lower() or None
     else:
@@ -298,6 +315,23 @@ def get_all_quotations(
         quotations = list(repo.get_by_hotel(hotel_id, laundry_id=lid))
         seen = {str(q.get("id")) for q in quotations}
         for qid in hotel_links.quotation_ids_by_hotel(hotel_id, lid or ""):
+            if qid in seen:
+                continue
+            linked = repo.get_by_id(qid, laundry_id=lid)
+            if linked:
+                quotations.append(linked)
+                seen.add(qid)
+    elif shop_id:
+        # Stored shop associations plus platform-admin side-car links. Matching
+        # is case-insensitive so legacy ids keep resolving.
+        wanted = shop_id.strip().lower()
+        quotations = [
+            q
+            for q in repo.get_all(laundry_id=lid)
+            if str(q.get("shop_id") or "").strip().lower() == wanted
+        ]
+        seen = {str(q.get("id")) for q in quotations}
+        for qid in shop_links.quotation_ids_by_shop(shop_id, lid or ""):
             if qid in seen:
                 continue
             linked = repo.get_by_id(qid, laundry_id=lid)
@@ -701,6 +735,78 @@ def link_quotation_to_hotel(
                 result["hotel_code"] = code
         else:
             result.pop("hotel_code", None)
+        return result
+    finally:
+        if scope_token is not None:
+            reset_platform_tenant(scope_token)
+
+
+@app.patch(
+    "/quotations/{quotation_id}/link-shop",
+    response_model=QuotationResponse,
+    dependencies=[Depends(require_role(["ADMIN", "MANAGER"]))],
+)
+def link_quotation_to_shop(
+    quotation_id: Union[int, str],
+    payload: LinkShopPayload,
+    repo: QuotationRepository = Depends(get_repository),
+    current_user: dict = Depends(get_current_user),
+):
+    """Attach or detach a shop contract link without rewriting the quotation.
+
+    Mirrors ``link-hotel``: the stored quotation (client name, tag, hotel
+    association, line items, status history) survives the link unchanged. The
+    association lives in the ``quotation_shop_links`` side-car collection; only
+    the read model exposes the active ``shop_id`` to the platform tree and
+    operations screens.
+    """
+    qid = _norm_qid(quotation_id)
+    is_plat = is_platform_context(current_user)
+    is_plat_admin = bool(current_user.get("platform_admin")) or (
+        str(current_user.get("role") or "").upper() == "PLATFORM_ADMIN"
+    )
+    lid = (
+        (payload.laundry_id or current_user.get("laundry_id") or "").strip().lower() or None
+        if is_plat
+        else resolve_laundry_id(current_user)
+    )
+    if is_plat_admin and not lid:
+        raise HTTPException(
+            status_code=400,
+            detail="laundry_id is required for a platform-admin link",
+        )
+
+    scope_token = use_platform_tenant(lid) if is_plat_admin else None
+    try:
+        current = repo.get_by_id(qid, laundry_id=lid)
+        if not current:
+            raise HTTPException(status_code=404, detail="Quotation not found")
+
+        quote_lid = current.get("laundry_id") or lid or LOVE_LAUNDRY_ID
+        shop_id_raw = (payload.shop_id or "").strip()
+
+        if shop_id_raw:
+            entity = validate_entity_association(
+                tag="shop",
+                hotel_id=None,
+                shop_id=shop_id_raw,
+                laundry_id=quote_lid,
+            )
+            shop_links.set_active_link(qid, quote_lid, entity["shop_id"], current_user)
+        else:
+            shop_links.clear_active_links(qid, quote_lid, current_user)
+
+        result = hydrate_quotation(current, quote_lid)
+        active_sid = shop_links.active_shop_id(qid, quote_lid)
+        result["shop_id"] = active_sid
+        if active_sid:
+            _, code = registry_display(
+                tag="shop", hotel_id=None, shop_id=active_sid, laundry_id=quote_lid
+            )
+            if code:
+                result["shop_code"] = code
+        else:
+            result.pop("shop_code", None)
         return result
     finally:
         if scope_token is not None:

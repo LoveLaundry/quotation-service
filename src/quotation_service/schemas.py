@@ -91,6 +91,11 @@ class LinkLaundryPayload(BaseModel):
     laundry_id: str
 
 
+class LinkShopPayload(BaseModel):
+    shop_id: Optional[str] = None
+    laundry_id: Optional[str] = None
+
+
 class QuotationAdvanceStatus(BaseModel):
     """Advance an order to the next lifecycle stage."""
 

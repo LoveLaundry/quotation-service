@@ -41,6 +41,9 @@ shops_collection: Collection = _entity_db.get_collection("shops")
 raw_quotation_hotel_links_collection: Collection = _db.get_collection(
     "quotation_hotel_links"
 )
+raw_quotation_shop_links_collection: Collection = _db.get_collection(
+    "quotation_shop_links"
+)
 
 
 def ensure_indexes():
@@ -60,6 +63,14 @@ def ensure_indexes():
     )
     raw_quotation_hotel_links_collection.create_index(
         [("hotel_id", 1), ("laundry_id", 1), ("status", 1)]
+    )
+
+    # The same contract-link contract for shops.
+    raw_quotation_shop_links_collection.create_index(
+        [("quotation_id", 1), ("laundry_id", 1), ("shop_id", 1)], unique=True
+    )
+    raw_quotation_shop_links_collection.create_index(
+        [("shop_id", 1), ("laundry_id", 1), ("status", 1)]
     )
 
     # Sync infrastructure indexes
